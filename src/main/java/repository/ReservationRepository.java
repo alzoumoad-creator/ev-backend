@@ -1,7 +1,9 @@
 package com.ev.backend.repository;
 
 import com.ev.backend.entity.Reservation;
+import com.ev.backend.entity.ReservationStatus;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
@@ -11,30 +13,51 @@ import java.util.Optional;
 
 public interface ReservationRepository extends JpaRepository<Reservation, Long> {
 
-    // 🔹 حجز نشط لمستخدم (للتحقق قبل الحجز)
-    Optional<Reservation> findFirstByUserIdAndStatus(Long userId, String status);
-
-    // 🔹 كل الحجوزات النشطة لمستخدم
-    List<Reservation> findAllByUserIdAndStatus(Long userId, String status);
-
-    // 🔹 كل الحجوزات حسب الحالة
-    List<Reservation> findAllByStatus(String status);
-
-    // 🔹 تاريخ الحجوزات للمستخدم (القديم – نتركه)
-    List<Reservation> findAllByUserId(Long userId);
-
-    // 🔹 الحجوزات المنتهية (تحسين)
-    List<Reservation> findAllByStatusAndEndTimeBefore(
-            String status,
-            LocalDateTime time
-    );
-
-    // ✅ الجديد: History مع Station جاهزة (حل Lazy + 500)
+    // ===============================
+    // 🔥 الحجز النشط الوحيد للمستخدم
+    // (QUEUED / CHARGING / AWAITING_PAYMENT)
+    // ===============================
     @Query("""
         SELECT r FROM Reservation r
-        JOIN FETCH r.station
         WHERE r.user.id = :userId
-        ORDER BY r.endTime DESC
+        AND r.status IN (:activeStatuses)
+        ORDER BY r.createdAt DESC
     """)
-    List<Reservation> findHistoryWithStation(@Param("userId") Long userId);
+    Optional<Reservation> findActiveReservation(
+            @Param("userId") Long userId,
+            @Param("activeStatuses") List<ReservationStatus> activeStatuses
+    );
+
+    // ===============================
+    // 🔥 OPERATOR: Queue + Charging (FIFO حقيقي)
+    // ===============================
+    @Query("""
+        SELECT r FROM Reservation r
+        WHERE r.station.id = :stationId
+        AND r.status IN (:statuses)
+        ORDER BY 
+          CASE WHEN r.status = 'CHARGING' THEN 0 ELSE 1 END,
+          r.createdAt ASC
+    """)
+    List<Reservation> findOperatorQueue(
+            @Param("stationId") Long stationId,
+            @Param("statuses") List<ReservationStatus> statuses
+    );
+
+    // ===============================
+    // 🔥 تنظيف الحجوزات المنتهية
+    // ===============================
+    @Modifying
+    @Query("""
+        UPDATE Reservation r
+        SET r.status = :newStatus
+        WHERE r.status IN (:activeStatuses)
+        AND r.endTime IS NOT NULL
+        AND r.endTime < :now
+    """)
+    int cleanupExpiredReservations(
+            @Param("newStatus") ReservationStatus newStatus,
+            @Param("activeStatuses") List<ReservationStatus> activeStatuses,
+            @Param("now") LocalDateTime now
+    );
 }

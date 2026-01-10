@@ -1,13 +1,13 @@
 package com.ev.backend.service;
 
-import com.ev.backend.entity.Reservation;
-import com.ev.backend.entity.Station;
-import com.ev.backend.entity.User;
+import com.ev.backend.entity.*;
 import com.ev.backend.repository.ReservationRepository;
 import com.ev.backend.repository.StationRepository;
 import com.ev.backend.repository.UserRepository;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import com.ev.backend.service.ChargerType;
 
 import java.time.LocalDateTime;
 import java.util.List;
@@ -29,120 +29,198 @@ public class ReservationService {
         this.userRepository = userRepository;
     }
 
-    /* ==================== حجز ==================== */
+    /* ================= USER ================= */
+
+
     @Transactional
-    public Reservation reserveStation(Long userId, Long stationId) {
+    public Reservation joinQueue(Long userId, Long stationId, ChargerType chargerType) {
+
+        reservationRepository
+                .findActiveReservation(
+                        userId,
+                        List.of(
+                                ReservationStatus.QUEUED,
+                                ReservationStatus.CHARGING,
+                                ReservationStatus.AWAITING_PAYMENT
+                        )
+                )
+                .ifPresent(r -> {
+                    throw new RuntimeException("USER_HAS_ACTIVE_RESERVATION");
+                });
 
         User user = userRepository.findById(userId)
                 .orElseThrow(() -> new RuntimeException("User not found"));
 
-        reservationRepository
-                .findFirstByUserIdAndStatus(userId, "ACTIVE")
-                .ifPresent(r -> {
-                    throw new RuntimeException("User already has an active reservation");
-                });
-
         Station station = stationRepository.findById(stationId)
                 .orElseThrow(() -> new RuntimeException("Station not found"));
 
-        if (!"AVAILABLE".equals(station.getStatus())) {
-            throw new RuntimeException("Station not available");
-        }
+        List<Reservation> queue =
+                reservationRepository.findOperatorQueue(
+                        stationId,
+                        List.of(ReservationStatus.QUEUED)
+                );
 
         Reservation r = new Reservation();
         r.setUser(user);
         r.setStation(station);
-        r.setStartTime(LocalDateTime.now());
-        r.setEndTime(LocalDateTime.now().plusMinutes(2));
-        r.setStatus("ACTIVE");
+        r.setStatus(ReservationStatus.QUEUED);
+        r.setChargerType(chargerType);
 
-        station.setStatus("RESERVED");
-        stationRepository.save(station);
+        r.setQueuePosition(queue.size() + 1);
 
         return reservationRepository.save(r);
     }
 
-    /* ==================== إلغاء الحجز ==================== */
-    @Transactional
-    public void cancelReservationByUser(Long userId) {
-
-        Reservation r = reservationRepository
-                .findFirstByUserIdAndStatus(userId, "ACTIVE")
-                .orElseThrow(() -> new RuntimeException("No active reservation"));
-
-        // 🔴 جيب المحطة صراحة (حل الـ Lazy)
-        Station station = stationRepository
-                .findById(r.getStation().getId())
-                .orElseThrow();
-
-        station.setStatus("AVAILABLE");
-        stationRepository.save(station);
-
-        r.setStatus("CANCELED");
-        reservationRepository.save(r);
-
+    public Reservation getActiveReservation(Long userId) {
+        return reservationRepository
+                .findActiveReservation(
+                        userId,
+                        List.of(
+                                ReservationStatus.QUEUED,
+                                ReservationStatus.CHARGING,
+                                ReservationStatus.AWAITING_PAYMENT
+                        )
+                )
+                .orElse(null);
     }
 
-    /* ==================== الحجز النشط ==================== */
     @Transactional
-    public Reservation getActiveReservation(Long userId) {
+    public void cancelQueue(Long userId) {
 
         Reservation r = reservationRepository
-                .findFirstByUserIdAndStatus(userId, "ACTIVE")
+                .findActiveReservation(
+                        userId,
+                        List.of(
+                                ReservationStatus.QUEUED,
+                                ReservationStatus.CHARGING,
+                                ReservationStatus.AWAITING_PAYMENT
+                        )
+                )
                 .orElse(null);
 
-        if (r == null) return null;
+        if (r == null) return;
 
-        // 🔴 تنظيف فوري لو انتهى
-        if (r.getEndTime().isBefore(LocalDateTime.now())) {
+        r.setStatus(ReservationStatus.CANCELED);
+        r.setEndTime(LocalDateTime.now());
+        r.setQueuePosition(null);
 
-            Station station = stationRepository
-                    .findById(r.getStation().getId())
-                    .orElseThrow();
-
-            station.setStatus("AVAILABLE");
-            stationRepository.save(station);
-
-            r.setStatus("EXPIRED"); // أو CANCELED
-            reservationRepository.save(r);
-
-            return null;
-        }
-
-        return r;
+        reservationRepository.save(r);
     }
 
-    /* ==================== History ==================== */
-    public List<Reservation> getUserHistory(Long userId) {
-        return reservationRepository.findHistoryWithStation(userId);
-    }
+    /* ================= OPERATOR ================= */
 
-
-    /* ==================== تنظيف الحجوزات المنتهية (Scheduler) ==================== */
     @Transactional
-    public void expireOldReservations() {
+    public Reservation startCharging(Long stationId) {
 
-        List<Reservation> actives =
-                reservationRepository.findAllByStatus("ACTIVE");
+        List<Reservation> queue =
+                reservationRepository.findOperatorQueue(
+                        stationId,
+                        List.of(ReservationStatus.QUEUED)
+                );
 
-        LocalDateTime now = LocalDateTime.now();
-
-        for (Reservation r : actives) {
-
-            if (r.getEndTime().isBefore(now)) {
-
-                // 🔴 أهم سطر: لا تستخدم r.getStation() مباشرة
-                Station station = stationRepository
-                        .findById(r.getStation().getId())
-                        .orElseThrow();
-
-                station.setStatus("AVAILABLE");
-                stationRepository.save(station);
-
-                r.setStatus("EXPIRED");
-                reservationRepository.save(r);
-
-            }
+        if (queue.isEmpty()) {
+            throw new RuntimeException("QUEUE_EMPTY");
         }
+
+        Reservation next = queue.get(0);
+        next.setStatus(ReservationStatus.CHARGING);
+        next.setStartTime(LocalDateTime.now());
+        next.setQueuePosition(null);
+
+        return reservationRepository.save(next);
     }
+
+    public List<Reservation> getAllForStation(Long stationId) {
+        return reservationRepository.findOperatorQueue(
+                stationId,
+                List.of(
+                        ReservationStatus.QUEUED,
+                        ReservationStatus.CHARGING
+                )
+        );
+    }
+
+    public Reservation getCurrentCharging(Long stationId) {
+        return reservationRepository.findOperatorQueue(
+                        stationId,
+                        List.of(ReservationStatus.CHARGING)
+                )
+                .stream()
+                .findFirst()
+                .orElse(null);
+    }
+
+    /* ================= 🔥 STOP CHARGING (المهم) ================= */
+
+    @Transactional
+    public Reservation stopCharging(Long reservationId, Double amount) {
+
+        Reservation r = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new RuntimeException("Reservation not found"));
+
+        if (r.getStatus() != ReservationStatus.CHARGING) {
+            throw new RuntimeException("NOT_CHARGING");
+        }
+
+        r.setEndTime(LocalDateTime.now());
+
+        // 🔥 السعر القادم من الأوبيريتور
+        r.setAmount(amount);
+
+        r.setStatus(ReservationStatus.AWAITING_PAYMENT);
+
+        return reservationRepository.save(r);
+    }
+
+    /* ================= USER: PAY ================= */
+
+    @Transactional
+    public void pay(Long reservationId, String method) {
+
+        Reservation r = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new RuntimeException("Reservation not found"));
+
+        if (r.getStatus() != ReservationStatus.AWAITING_PAYMENT) {
+            throw new RuntimeException("NOT_AWAITING_PAYMENT");
+        }
+
+        r.setPaymentMethod(method);
+        r.setStatus(ReservationStatus.COMPLETED);
+        r.setEndTime(LocalDateTime.now());
+        r.setQueuePosition(null);
+
+        reservationRepository.save(r);
+    }
+
+    /* ================= AUTO CLEAN ================= */
+
+    @Scheduled(fixedRate = 300000)
+    @Transactional
+    public void autoCleanupReservations() {
+        reservationRepository.cleanupExpiredReservations(
+                ReservationStatus.COMPLETED,
+                List.of(
+                        ReservationStatus.QUEUED,
+                        ReservationStatus.CHARGING
+                ),
+                LocalDateTime.now()
+        );
+    }
+    /* ================= OPERATOR: FINAL COMPLETE ================= */
+
+    // ✅ COMPLETE (SAFETY / MANUAL CLOSE)
+    @Transactional
+    public void completeReservation(Long reservationId) {
+
+        Reservation r = reservationRepository.findById(reservationId)
+                .orElseThrow(() -> new RuntimeException("Reservation not found"));
+
+        r.setStatus(ReservationStatus.COMPLETED);
+        r.setEndTime(LocalDateTime.now());
+        r.setQueuePosition(null);
+
+        reservationRepository.save(r);
+    }
+
+
 }

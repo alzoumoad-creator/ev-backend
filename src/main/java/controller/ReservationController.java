@@ -5,6 +5,7 @@ import com.ev.backend.service.ReservationService;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import com.ev.backend.service.ChargerType;
 
 @RestController
 @RequestMapping("/api/reservations")
@@ -17,30 +18,90 @@ public class ReservationController {
         this.reservationService = reservationService;
     }
 
-    /* ==================== حجز ==================== */
-    @PostMapping("/reserve")
-    public Reservation reserve(
+    /* ================= USER ================= */
+
+    // 🔥 JOIN QUEUE → QUEUED
+    @PostMapping("/join-queue")
+    public Reservation joinQueue(
             @RequestParam Long userId,
-            @RequestParam Long stationId
-    ) {
-        return reservationService.reserveStation(userId, stationId);
+            @RequestParam Long stationId,
+            @RequestParam ChargerType chargerType
+    )
+
+    {
+        return reservationService.joinQueue(userId, stationId, chargerType);
     }
 
-    /* ==================== إلغاء الحجز ==================== */
-    @PostMapping("/cancel-by-user")
-    public void cancelByUser(@RequestParam Long userId) {
-        reservationService.cancelReservationByUser(userId);
-    }
-
-    /* ==================== الحجز النشط ==================== */
+    // 🔥 GET ACTIVE RESERVATION
+    // (QUEUED / CHARGING / AWAITING_PAYMENT)
     @GetMapping("/active")
-    public Reservation getActiveReservation(@RequestParam Long userId) {
+    public Reservation active(@RequestParam Long userId) {
         return reservationService.getActiveReservation(userId);
     }
 
-    /* ==================== History ==================== */
-    @GetMapping("/history/{userId}")
-    public List<Reservation> getUserHistory(@PathVariable Long userId) {
-        return reservationService.getUserHistory(userId);
+    // ❌ CANCEL QUEUE (ONLY IF QUEUED)
+    @PostMapping("/cancel-queue")
+    public void cancelQueue(@RequestParam Long userId) {
+        reservationService.cancelQueue(userId);
+    }
+
+    /* ================= OPERATOR ================= */
+
+    // ▶️ START CHARGING (FIRST IN QUEUE)
+    // QUEUED → CHARGING
+    @PostMapping("/operator/start")
+    public Reservation startCharging(
+            @RequestParam Long stationId
+    ) {
+        return reservationService.startCharging(stationId);
+    }
+
+    // 📋 GET FULL LIST (QUEUED + CHARGING)
+    @GetMapping("/operator/station/{stationId}/all")
+    public List<Reservation> getAllForStation(
+            @PathVariable Long stationId
+    ) {
+        return reservationService.getAllForStation(stationId);
+    }
+
+    // 🔥 GET CURRENT CHARGING ONLY
+    @GetMapping("/operator/current")
+    public Reservation getCurrentCharging(
+            @RequestParam Long stationId
+    ) {
+        return reservationService.getCurrentCharging(stationId);
+    }
+
+    // ⛔ STOP CHARGING
+    // CHARGING → AWAITING_PAYMENT
+    @PostMapping("/operator/stop")
+    public Reservation stopCharging(
+            @RequestParam Long reservationId,
+            @RequestParam Double amount
+    ) {
+        return reservationService.stopCharging(reservationId, amount);
+    }
+
+
+    /* ================= USER: PAYMENT ================= */
+
+    // 💳 PAY
+    // AWAITING_PAYMENT → COMPLETED
+    @PostMapping("/pay")
+    public void pay(
+            @RequestParam Long reservationId,
+            @RequestParam String method
+    ) {
+        reservationService.pay(reservationId, method);
+    }
+
+    /* ================= OPERATOR: FINAL COMPLETE ================= */
+
+    // ✅ COMPLETE (SAFETY / MANUAL CLOSE)
+    @PostMapping("/operator/complete")
+    public void completeReservation(
+            @RequestParam Long reservationId
+    ) {
+        reservationService.completeReservation(reservationId);
     }
 }

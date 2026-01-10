@@ -1,6 +1,7 @@
 package com.ev.backend.controller;
 
 import com.ev.backend.entity.Station;
+import com.ev.backend.entity.StationStatus;
 import com.ev.backend.repository.StationRepository;
 import org.springframework.web.bind.annotation.*;
 
@@ -33,7 +34,10 @@ public class StationController {
     // ===== POST add new station =====
     @PostMapping
     public Station addStation(@RequestBody Station station) {
-        station.setStatus("AVAILABLE");
+        // إذا ما انبعث status من الفرونت
+        if (station.getStatus() == null) {
+            station.setStatus(StationStatus.AVAILABLE); // ✅ صح
+        }
         return stationRepository.save(station);
     }
 }
